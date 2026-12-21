@@ -1,0 +1,24 @@
+benchmark: WebShop
+method: react
+
+split: test
+start_case: 0
+end_case: null
+max_steps: 15
+history_length: 2
+memory_mode: self_memory
+memory_schema: webshop_v3_1
+
+model: models/webshop_7b_sft_v3_2_ep2
+device: npu:0
+temperature: 0.4
+top_p: 1.0
+top_k: 0
+repetition_penalty: 1.0
+seed: 0
+max_prompt_tokens: 4096
+max_tokens: 640
+
+data_dir: data/webshop
+output_dir: outputs
+rl_output_dir: outputs/ws_v32_armF_RE_100_wsd50_from0_m128_s0_7b_npu

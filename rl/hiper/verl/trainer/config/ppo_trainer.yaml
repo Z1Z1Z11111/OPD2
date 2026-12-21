@@ -1,0 +1,300 @@
+data:
+  tokenizer: null
+  use_shm: False
+  train_files: null
+  val_files: null
+  prompt_key: prompt
+  reward_fn_key: data_source
+  max_prompt_length: 2048
+  max_response_length: 512
+  train_batch_size: 16
+  val_batch_size: 128
+  return_raw_input_ids: False
+  return_raw_chat: True
+  return_full_prompt: False
+  shuffle: True
+  filter_overlong_prompts: True
+  filter_overlong_prompts_workers: 1
+  truncation: error
+  trust_remote_code: False
+  seed: 1
+
+actor_rollout_ref:
+  hybrid_engine: True
+  model:
+    path: models/Qwen2.5-1.5B-Instruct
+    use_shm: False
+    external_lib: null
+    override_config: {}
+    enable_gradient_checkpointing: True
+    enable_activation_offload: False
+    use_remove_padding: True
+    lora_rank: 0
+    lora_alpha: 16
+    target_modules: all-linear
+    use_liger: False
+    use_fused_kernels: False
+    trust_remote_code: False
+  actor:
+    strategy: fsdp
+    ppo_mini_batch_size: 256
+    ppo_micro_batch_size: null
+    ppo_micro_batch_size_per_gpu: 32
+    use_dynamic_bsz: False
+    ppo_max_token_len_per_gpu: 16384
+    grad_clip: 1.0
+    clip_ratio: 0.2
+    clip_ratio_low: 0.2
+    clip_ratio_high: 0.2
+    clip_ratio_c: 3.0
+    loss_agg_mode: "token-mean"
+    entropy_coeff: 0.001
+    use_invalid_action_penalty: True
+    invalid_action_penalty_coef: 0.1
+    no_effect_penalty_coef: 0.0
+    use_kl_loss: True
+    use_torch_compile: True
+    kl_loss_coef: 0.01
+    kl_loss_type: low_var_kl
+    extreme_token_filter: False
+    ppo_epochs: 1
+    shuffle: False
+    ulysses_sequence_parallel_size: 1
+    policy_loss:
+      loss_mode: "vanilla"
+    checkpoint:
+      contents: ['model', 'optimizer', 'extra', 'hf_model']
+    optim:
+      lr: 1e-6
+      lr_warmup_steps: -1
+      lr_warmup_steps_ratio: 0.0
+      min_lr_ratio: 0.0
+      num_cycles: 0.5
+      warmup_style: constant
+      stable_ratio: 0.5
+      total_training_steps: -1
+      weight_decay: 0.01
+    fsdp_config:
+      wrap_policy:
+        min_num_params: 0
+      param_offload: False
+      optimizer_offload: False
+      offload_policy: False
+      reshard_after_forward: True
+      fsdp_size: -1
+  ref:
+    strategy: fsdp
+    fsdp_config:
+      param_offload: True
+      reshard_after_forward: True
+      wrap_policy:
+        min_num_params: 0
+    use_torch_compile: ${actor_rollout_ref.actor.use_torch_compile}
+    log_prob_micro_batch_size: null
+    log_prob_micro_batch_size_per_gpu: 32
+    log_prob_use_dynamic_bsz: ${actor_rollout_ref.actor.use_dynamic_bsz}
+    log_prob_max_token_len_per_gpu: ${actor_rollout_ref.actor.ppo_max_token_len_per_gpu}
+    ulysses_sequence_parallel_size: ${actor_rollout_ref.actor.ulysses_sequence_parallel_size}
+  rollout:
+    name: vllm
+    mode: sync
+    temperature: 1.0
+    top_k: -1
+    top_p: 1
+    prompt_length: ${data.max_prompt_length}
+    response_length: ${data.max_response_length}
+    dtype: bfloat16
+    gpu_memory_utilization: 0.6
+    ignore_eos: False
+    enforce_eager: False
+    free_cache_engine: False
+    load_format: dummy_dtensor
+    layered_summon: False
+    tensor_model_parallel_size: 2
+    max_num_batched_tokens: 8192
+    max_model_len: null
+    max_num_seqs: 1024
+    log_prob_micro_batch_size: null
+    log_prob_micro_batch_size_per_gpu: 32
+    log_prob_use_dynamic_bsz: ${actor_rollout_ref.actor.use_dynamic_bsz}
+    log_prob_max_token_len_per_gpu: ${actor_rollout_ref.actor.ppo_max_token_len_per_gpu}
+    disable_log_stats: True
+    enable_chunked_prefill: False
+    do_sample: True
+    n: 1
+    seed: 0
+    engine_kwargs:
+      vllm:
+        swap_space: null
+    val_kwargs:
+      top_k: -1
+      top_p: 1.0
+      temperature: 0.4
+      n: 1
+      do_sample: True
+    multi_turn:
+      enable: False
+
+reward_model:
+  enable: False
+  reward_manager: episode
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: True
+  step_anchor_adv_coef: 0.0
+  step_anchor_mode: obs
+  step_anchor_sim_threshold: 0.55
+  step_return_gamma: 0.0
+  step_anchor_norm_by_std: True
+  step_anchor_min_unique_trajs: 2
+  step_anchor_hgpo_max_k: 3
+  step_anchor_hgpo_alpha: 3.0
+  efficiency_bonus_coef: 0.0
+  efficiency_bonus_temp: 0.1
+  exclude_verbatim_mem_adv: False
+  verbatim_mem_zero_mode: pos_only
+  fact_credit:
+    enable: False
+    mode: minimal
+    lambda_fact: 0.75
+    pos_adv: 0.75
+    neg_adv: 1.0
+    max_abs_adv: 2.5
+    max_move_pos_per_traj: 2
+    checked_retention_enable: False
+    checked_retention_cap: 12
+    checked_omit_new_mode: skip_pos
+  progress_credit:
+    enable: False
+    lambda_prog: 0.5
+    gamma: 0.85
+    regression_weight: 1.0
+    max_norm_credit: 2.0
+    max_abs_adv: 3.0
+    mask_empty_revisit_pos_prog: False
+    explore_enable: False
+    explore_lambda: 0.10
+    explore_max_novel_steps: 10
+    elim_recovery_enable: False
+    elim_recovery_max_events: 2
+  credit_routing_mode: segmented
+  credit_shuffle_seed: 20261219
+  cf_memory_credit:
+    enable: False
+    coef: 0.5
+    gamma: 0.5
+    mem_placeholder: "<memory>\nnone\n</memory>"
+  mem_branch:
+    enable: False
+    score_mode: judge_server
+    ae_decoupled_obs: True
+    ae_low_score_thr: -2.0
+    ae_prev_ceil: -0.3
+    ae_obs_weight: 1.0
+    judge_url: ""
+    max_branch_steps: 128
+    num_extra_cands: 3
+    margin_low_thr: 3.0
+    min_spread: 4.0
+    lambda_mem: 0.5
+    suppress_main_freeride: True
+    max_bot_score: 0.0
+    diff_mask_mode: nearest_better
+    diff_min_tokens: 1
+    lambda_mem_anneal_start_step: 0
+    lambda_mem_anneal_end_step: 0
+    lambda_mem_min: 0.0
+    diff_bg_weight: 0.0
+    diff_bg_cap_ratio: 0.25
+    pos_pull_coef: 0.0
+    pos_min_score: 2.0
+    pos_max_len_ratio: 1.15
+    main_mem_adv_scale: 1.0
+    cmbc_max_branches: 24
+    cmbc_num_alt: 2
+    cmbc_min_turn: 3
+    cmbc_max_turn: 22
+    cmbc_min_remaining_steps: 8
+    cmbc_stall_quota_frac: 0.20
+    cmbc_verbatim_quota_frac: 0.40
+    cmbc_mutated_quota_frac: 0.30
+    cmbc_min_mem_diff: 0.15
+    cmbc_diff_filter_mode: substantive
+    cmbc_forbid_goal_drift: True
+    cmbc_max_fact_edits: 3
+    cmbc_credit_mode: diff_token
+    cmbc_pair_budget_norm: True
+    cmbc_allow_budget_spill: False
+    cmbc_max_token_adv: 6.0
+    cmbc_speed_tier_weight: 0.0
+    cmbc_mixed_tier_weight: 0.0
+    cmbc_gamma: 0.95
+    cmbc_horizon: 30
+    cmbc_min_return_gap: 0.05
+    cmbc_gap_norm: 1.0
+    cmbc_diff_bg_weight: 0.0
+    cmbc_do_sample_continuation: False
+    cmbc_swap_confirm: True
+  use_kl_in_reward: False
+  kl_penalty: kl
+  kl_ctrl:
+    type: fixed
+    kl_coef: 0.001
+    horizon: 10000
+    target_kl: 0.1
+  filter_groups:
+    enable: False
+    max_num_gen_batches: 10
+
+trainer:
+  balance_batch: True
+  total_epochs: 150
+  total_training_steps: null
+  project_name: opd_alfworld
+  experiment_name: grpo
+  logger: ['console']
+  log_val_generations: 0
+  rollout_data_dir: null
+  validation_data_dir: null
+  nnodes: 1
+  n_gpus_per_node: 2
+  save_freq: 5
+  resume_mode: disable
+  resume_from_path: null
+  val_before_train: True
+  val_only: False
+  test_freq: 5
+  default_hdfs_dir: null
+  del_local_ckpt_after_load: False
+  default_local_dir: checkpoints/${trainer.project_name}/${trainer.experiment_name}
+  max_actor_ckpt_to_keep: null
+  ray_wait_register_center_timeout: 300
+  device: cuda
+  seed: 0
+  dump_probe_steps: []
+
+ray_init:
+  num_cpus: null
+
+env:
+  env_name: alfworld/AlfredTWEnv
+  seed: 0
+  max_steps: 50
+  history_length: 2
+  memory_mode: recent
+  memory_schema: v2
+  memory_drop_history_prob: 0.0
+  memory_enable_frontier: true
+  memory_enable_state_tracking: true
+  memory_enable_failure_inhibition: true
+  memory_enable_stage_routing: true
+  memory_enable_c2f_recall: true
+  resources_per_worker:
+    num_cpus: 0.1
+    num_gpus: 0
+  rollout:
+    n: 8
+  alfworld:
+    eval_dataset: eval_in_distribution
+  webshop_val_split: dev

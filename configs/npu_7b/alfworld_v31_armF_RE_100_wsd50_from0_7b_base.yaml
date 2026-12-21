@@ -1,0 +1,25 @@
+benchmark: ALFWorld
+method: react
+
+split: eval_in_distribution
+start_case: 0
+end_case: null
+max_steps: 50
+task_types: [1, 2, 3, 4, 5, 6]
+history_length: 2
+memory_mode: self_memory
+memory_schema: v3_1
+
+model: models/alfworld_7b_sft_v3_1_r2_ep1
+device: npu:0
+temperature: 0.4
+top_p: 1.0
+top_k: 0
+repetition_penalty: 1.0
+seed: 0
+max_prompt_tokens: 2048
+max_tokens: 640
+
+data_dir: data/alfworld
+output_dir: outputs
+rl_output_dir: outputs/alf_v31r2_armF_RE_100_wsd50_from0_s0_7b_npu

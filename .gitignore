@@ -1,0 +1,32 @@
+# Python / caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+.venvs/
+
+# Large outputs, checkpoints, logs, and weights (keep lightweight results/ for GitHub sync!)
+outputs/
+models/
+swanlog/
+*.safetensors
+*.bin
+*.pt
+*.ckpt
+*.log
+*.pid
+
+# Large datasets (WebShop 5.7MB canonical split stays tracked; ALFWorld games stay external)
+data/alfworld/*
+!data/alfworld/.gitkeep
+!data/webshop/canonical_split_1k_seed0.json
+!data/webshop/canonical_split_1k_audit.md
+
+# Local tools & credentials (never commit)
+.local_jdk21/
+.aws/
+.codex/
+.agents/
+.git-credentials
+.env
