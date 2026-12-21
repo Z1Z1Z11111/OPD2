@@ -6,10 +6,10 @@ __pycache__/
 .venv/
 .venvs/
 
-# Large outputs, checkpoints, logs, and weights (keep lightweight results/ for GitHub sync!)
-outputs/
-models/
-swanlog/
+# Large outputs, checkpoints, logs, and weights at repo root only (keep rl/hiper/verl/models & web_agent_site/models & results/!)
+/outputs/
+/models/
+/swanlog/
 *.safetensors
 *.bin
 *.pt
