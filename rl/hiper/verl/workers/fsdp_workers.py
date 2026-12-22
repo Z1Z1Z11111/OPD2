@@ -372,6 +372,7 @@ class ActorRolloutRefWorker(Worker):
             from verl.utils.torch_functional import (
                 get_constant_schedule_with_warmup,
                 get_cosine_schedule_with_warmup,
+                get_linear_schedule_with_warmup,
                 get_wsd_schedule_with_warmup,
             )
 
@@ -401,6 +402,13 @@ class ActorRolloutRefWorker(Worker):
                 actor_lr_scheduler = get_constant_schedule_with_warmup(optimizer=actor_optimizer, num_warmup_steps=num_warmup_steps)
             elif warmup_style == "cosine":
                 actor_lr_scheduler = get_cosine_schedule_with_warmup(optimizer=actor_optimizer, num_warmup_steps=num_warmup_steps, num_training_steps=total_steps, min_lr_ratio=min_lr_ratio, num_cycles=num_cycles)
+            elif warmup_style == "linear":
+                actor_lr_scheduler = get_linear_schedule_with_warmup(
+                    optimizer=actor_optimizer,
+                    num_warmup_steps=num_warmup_steps,
+                    num_training_steps=total_steps,
+                    min_lr_ratio=min_lr_ratio,
+                )
             elif warmup_style == "wsd":
                 actor_lr_scheduler = get_wsd_schedule_with_warmup(
                     optimizer=actor_optimizer,

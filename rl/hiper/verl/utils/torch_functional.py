@@ -632,6 +632,28 @@ def get_wsd_schedule_with_warmup(
     return LambdaLR(optimizer, lr_lambda, last_epoch)
 
 
+def get_linear_schedule_with_warmup(
+    optimizer: Optimizer,
+    num_warmup_steps: int,
+    num_training_steps: int,
+    min_lr_ratio: float = 0.0,
+    last_epoch: int = -1,
+):
+    """Linear warmup followed by uniform linear decay from 1.0 to min_lr_ratio."""
+    min_lr_ratio = 0.0 if min_lr_ratio is None else min_lr_ratio
+    assert 0.0 <= min_lr_ratio <= 1.0
+
+    def lr_lambda(current_step):
+        if current_step < num_warmup_steps:
+            return float(current_step) / float(max(1, num_warmup_steps))
+        if current_step < num_training_steps:
+            progress = float(current_step - num_warmup_steps) / float(max(1, num_training_steps - num_warmup_steps))
+            return max(min_lr_ratio, 1.0 - (1.0 - min_lr_ratio) * progress)
+        return min_lr_ratio
+
+    return LambdaLR(optimizer, lr_lambda, last_epoch)
+
+
 @contextmanager
 def check_cuda_is_available():
     """
