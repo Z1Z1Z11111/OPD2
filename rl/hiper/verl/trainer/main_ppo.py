@@ -45,6 +45,7 @@ def run_ppo(config) -> None:
             "HF_HUB_OFFLINE",
             "SWANLAB_MODE",
             "ASCEND_RT_VISIBLE_DEVICES",
+            "RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES",
             "ASCEND_HOME_PATH",
             "ASCEND_OPP_PATH",
             "ASCEND_AICPU_PATH",

@@ -108,6 +108,11 @@ class ActorRolloutRefWorker(Worker):
         self.config = config
         import torch.distributed
 
+        if is_npu_available:
+            local_rank = int(os.environ.get("RAY_LOCAL_RANK", os.environ.get("LOCAL_RANK", 0)))
+            npu_count = torch.npu.device_count()
+            if npu_count > 1:
+                torch.npu.set_device(local_rank % npu_count)
         if not torch.distributed.is_initialized():
             rank = int(os.environ.get("RANK", 0))
             world_size = int(os.environ.get("WORLD_SIZE", 1))

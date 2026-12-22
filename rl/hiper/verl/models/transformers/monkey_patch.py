@@ -18,7 +18,11 @@ import sys
 from typing import Optional
 
 import torch
-from transformers.modeling_flash_attention_utils import _flash_attention_forward, _prepare_from_posids
+try:
+    from transformers.modeling_flash_attention_utils import _flash_attention_forward, _prepare_from_posids
+except ImportError:
+    from transformers.modeling_flash_attention_utils import _flash_attention_forward
+    _prepare_from_posids = None
 from transformers.modeling_utils import PreTrainedModel
 
 from verl.utils.ulysses import (
@@ -45,6 +49,8 @@ def _varlen_flash_attention_forward(
 ):
     from torch.nn.attention.varlen import varlen_attn
 
+    if _prepare_from_posids is None:
+        raise RuntimeError("_prepare_from_posids is unavailable in this transformers version; set use_remove_padding=false or install flash_attn.")
     q, k, v, (cu_q, cu_k), (max_q, max_k) = _prepare_from_posids(
         query_states, key_states, value_states, position_ids
     )
