@@ -76,6 +76,10 @@ class HFRollout(BaseRollout):
         dst_params = dict(bf16_model.named_parameters())
         synced = set()
         if isinstance(self.module, FSDP):
+            from torch.distributed.fsdp._runtime_utils import _lazy_init
+
+            # Must lazy-init root FSDP FIRST so child layers get _is_root=False before summoning them individually.
+            _lazy_init(self.module, self.module)
             # Walk bottom-up so each child FSDP layer syncs its own params before root.
             fsdp_units = [(name, mod) for name, mod in self.module.named_modules() if isinstance(mod, FSDP)]
             fsdp_units.reverse()
