@@ -36,6 +36,30 @@ from .base import BaseRollout
 __all__ = ["HFRollout"]
 
 
+@contextlib.contextmanager
+def _summon_full_params_for_generate(module: nn.Module):
+    if not isinstance(module, FSDP):
+        yield module
+        return
+    with FSDP.summon_full_params(module, writeback=False, recurse=True):
+        # All layers + root are unsharded. Temporarily bypass child FSDP.forward wrappers
+        # so autoregressive generate() does not trigger _post_forward resharding (which
+        # trips _check_unsharded on exit and hangs HCCL when ranks hit EOS at different steps).
+        saved = []
+        for sub in module.modules():
+            if isinstance(sub, FSDP):
+                saved.append((sub, sub.__dict__.get("forward")))
+                sub.forward = sub._fsdp_wrapped_module.forward
+        try:
+            yield module._fsdp_wrapped_module
+        finally:
+            for sub, orig in saved:
+                if orig is None:
+                    sub.__dict__.pop("forward", None)
+                else:
+                    sub.forward = orig
+
+
 class HFRollout(BaseRollout):
     def __init__(self, module: nn.Module, config):
         super().__init__()
@@ -48,17 +72,16 @@ class HFRollout(BaseRollout):
         mb = max(1, min(mb, batch_size))
         batch_prompts = [prompts[start : min(start + mb, batch_size)] for start in range(0, batch_size, mb)]
         self.module.eval()
-        param_ctx = contextlib.nullcontext()
-        if isinstance(self.module, FSDP):
-            # Summon full params once across all micro-batches to reduce HCCL/NCCL AllGather overhead
-            param_ctx = FSDP.summon_full_params(self.module, writeback=False, recurse=True)
-        with param_ctx:
-            output = [self._generate_minibatch(p) for p in batch_prompts]
+        with _summon_full_params_for_generate(self.module) as gen_module:
+            output = [self._generate_minibatch(p, gen_module=gen_module) for p in batch_prompts]
+        self.module.train()
         output = DataProto.concat(output)
         return output
 
     @torch.no_grad()
-    def _generate_minibatch(self, prompts: DataProto) -> DataProto:
+    def _generate_minibatch(self, prompts: DataProto, gen_module: nn.Module = None) -> DataProto:
+        if gen_module is None:
+            gen_module = self.module
         # make sampling args can be overriden by inputs
         do_sample = prompts.meta_info.get("do_sample", self.config.do_sample)
         is_validate = prompts.meta_info.get("validate", False)
@@ -107,9 +130,9 @@ class HFRollout(BaseRollout):
         eos_token_id = prompts.meta_info["eos_token_id"]
         pad_token_id = prompts.meta_info["pad_token_id"]
 
-        self.module.eval()
+        gen_module.eval()
         with torch.autocast(device_type=get_device_name(), dtype=torch.bfloat16):
-            output = self.module.generate(
+            output = gen_module.generate(
                 input_ids=idx,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
@@ -171,5 +194,4 @@ class HFRollout(BaseRollout):
         # empty cache before compute old_log_prob
         get_torch_device().empty_cache()
 
-        self.module.train()
         return DataProto(batch=batch)
