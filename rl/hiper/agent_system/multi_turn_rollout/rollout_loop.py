@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import time
 import torch
 import numpy as np
 from verl import DataProto
@@ -330,11 +331,13 @@ class TrajectoryCollector:
         episode_rewards = np.zeros(batch_size, dtype=np.float32)
         tool_callings = np.zeros(batch_size, dtype=np.float32)
         # Trajectory collection loop
+        _t_loop = time.time()
         for _step in range(self.config.env.max_steps):
             active_masks = np.logical_not(is_done)
             active_indices = np.flatnonzero(active_masks)
             if len(active_indices) == 0:
                 break
+            _t_turn = time.time()
 
             batch = self.preprocess_batch(gen_batch=gen_batch, obs=obs, indices=active_indices)
 
@@ -358,6 +361,12 @@ class TrajectoryCollector:
             batch_output_padded = actor_rollout_wg.generate_sequences(batch_input_padded)
             # # unpad
             batch_output = unpad_dataproto(batch_output_padded, pad_size=pad_size)
+            print(
+                f"[rollout] turn={_step + 1}/{self.config.env.max_steps} "
+                f"active={len(active_indices)}/{batch_size} "
+                f"dt={time.time() - _t_turn:.1f}s total={time.time() - _t_loop:.1f}s",
+                flush=True,
+            )
 
             batch.non_tensor_batch['uid'] = uid_batch[active_indices]
             batch.non_tensor_batch['traj_uid'] = traj_uid[active_indices]

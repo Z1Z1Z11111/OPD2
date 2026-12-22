@@ -20,6 +20,7 @@ to perform generation.
 
 import contextlib
 import copy
+import inspect
 
 import torch
 import torch.distributed
@@ -35,6 +36,124 @@ from verl.utils.device import get_device_name, get_torch_device
 from .base import BaseRollout
 
 __all__ = ["HFRollout"]
+
+
+def _sample_next_token(
+    logits: torch.Tensor,
+    do_sample: bool,
+    temperature: float,
+    top_k: int,
+    top_p: float,
+) -> torch.Tensor:
+    if not do_sample:
+        return logits.argmax(dim=-1)
+    scaled = logits.float() / max(float(temperature), 1e-8)
+    if top_k is not None and int(top_k) > 0:
+        k = min(int(top_k), scaled.size(-1))
+        kth = torch.topk(scaled, k, dim=-1).values[:, -1:]
+        scaled = scaled.masked_fill(scaled < kth, float("-inf"))
+    if top_p is not None and 0.0 < float(top_p) < 1.0:
+        sorted_logits, sorted_indices = torch.sort(scaled, descending=True, dim=-1)
+        sorted_probs = torch.softmax(sorted_logits, dim=-1)
+        cumprobs = torch.cumsum(sorted_probs, dim=-1)
+        remove = cumprobs > float(top_p)
+        remove[:, 1:] = remove[:, :-1].clone()
+        remove[:, 0] = False
+        remove_orig = torch.zeros_like(remove).scatter_(1, sorted_indices, remove)
+        scaled = scaled.masked_fill(remove_orig, float("-inf"))
+    probs = torch.softmax(scaled, dim=-1)
+    return torch.multinomial(probs, num_samples=1).squeeze(-1)
+
+
+def _select_cache_indices(past_key_values, keep_idx: torch.Tensor):
+    if past_key_values is None:
+        return
+    if hasattr(past_key_values, "batch_select_indices"):
+        past_key_values.batch_select_indices(keep_idx)
+    elif hasattr(past_key_values, "key_cache") and hasattr(past_key_values, "value_cache"):
+        for i in range(len(past_key_values.key_cache)):
+            past_key_values.key_cache[i] = past_key_values.key_cache[i].index_select(0, keep_idx)
+            past_key_values.value_cache[i] = past_key_values.value_cache[i].index_select(0, keep_idx)
+    else:
+        raise RuntimeError(f"Unsupported KV cache type for EOS pruning: {type(past_key_values)}")
+
+
+@torch.no_grad()
+def _eos_pruning_generate(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    position_ids: torch.Tensor,
+    max_new_tokens: int,
+    eos_token_id,
+    pad_token_id: int,
+    do_sample: bool,
+    temperature: float,
+    top_k: int,
+    top_p: float,
+) -> torch.Tensor:
+    """Autoregressive decode with DynamicCache that prunes finished rows immediately on EOS."""
+    device = input_ids.device
+    batch_size = input_ids.size(0)
+    if max_new_tokens <= 0:
+        return input_ids
+
+    eos_ids = [eos_token_id] if isinstance(eos_token_id, int) else [int(x) for x in eos_token_id]
+    eos_tensor = torch.tensor(eos_ids, device=device, dtype=input_ids.dtype)
+    supports_logits_to_keep = "logits_to_keep" in inspect.signature(model.forward).parameters
+
+    out_tokens = torch.full((batch_size, max_new_tokens), int(pad_token_id), dtype=input_ids.dtype, device=device)
+    active_idx = torch.arange(batch_size, device=device, dtype=torch.long)
+    cur_attn = attention_mask
+    cur_pos = position_ids[:, -1:]
+
+    prefill_kwargs = dict(
+        input_ids=input_ids,
+        attention_mask=cur_attn,
+        position_ids=position_ids,
+        use_cache=True,
+    )
+    if supports_logits_to_keep:
+        prefill_kwargs["logits_to_keep"] = 1
+    out = model(**prefill_kwargs)
+    past_key_values = out.past_key_values
+    logits = out.logits[:, -1, :]
+    next_tok = _sample_next_token(logits, do_sample, temperature, top_k, top_p)
+
+    for step in range(max_new_tokens):
+        out_tokens[active_idx, step] = next_tok
+        if step + 1 >= max_new_tokens:
+            break
+        finished = (next_tok.unsqueeze(-1) == eos_tensor.unsqueeze(0)).any(dim=-1)
+        if finished.any():
+            keep = (~finished).nonzero(as_tuple=False).reshape(-1)
+            if keep.numel() == 0:
+                break
+            active_idx = active_idx[keep]
+            next_tok = next_tok[keep]
+            cur_attn = cur_attn[keep]
+            cur_pos = cur_pos[keep]
+            _select_cache_indices(past_key_values, keep)
+
+        ones = torch.ones((cur_attn.size(0), 1), dtype=cur_attn.dtype, device=device)
+        cur_attn = torch.cat([cur_attn, ones], dim=1)
+        cur_pos = cur_pos + 1
+        step_kwargs = dict(
+            input_ids=next_tok.unsqueeze(1),
+            attention_mask=cur_attn,
+            position_ids=cur_pos,
+            past_key_values=past_key_values,
+            use_cache=True,
+        )
+        if supports_logits_to_keep:
+            step_kwargs["logits_to_keep"] = 1
+        out = model(**step_kwargs)
+        past_key_values = out.past_key_values
+        logits = out.logits[:, -1, :]
+        next_tok = _sample_next_token(logits, do_sample, temperature, top_k, top_p)
+
+    del past_key_values, out, logits
+    return torch.cat([input_ids, out_tokens], dim=1)
 
 
 def _clean_param_key(mod_name: str, local_name: str) -> str:
@@ -171,9 +290,6 @@ class HFRollout(BaseRollout):
                 "num_return_sequences": self.config.n,
             }
 
-        # make config according to generate mode
-        generation_config = GenerationConfig(**kwargs)
-
         idx = prompts.batch["input_ids"]  # (bs, prompt_length)
         prompt_length = idx.size(1)
         attention_mask = prompts.batch["attention_mask"]  # left-padded attention_mask
@@ -183,6 +299,16 @@ class HFRollout(BaseRollout):
         eos_token_id = prompts.meta_info["eos_token_id"]
         pad_token_id = prompts.meta_info["pad_token_id"]
 
+        # make necessary repetitions before decode if num_return_sequences > 1
+        num_return_sequences = kwargs.get("num_return_sequences", 1)
+        gen_idx = idx
+        gen_attn = attention_mask
+        gen_pos = position_ids
+        if num_return_sequences > 1:
+            gen_idx = idx.repeat_interleave(num_return_sequences, dim=0)
+            gen_attn = attention_mask.repeat_interleave(num_return_sequences, dim=0)
+            gen_pos = position_ids.repeat_interleave(num_return_sequences, dim=0)
+
         gen_module.eval()
         autocast_ctx = (
             contextlib.nullcontext()
@@ -190,22 +316,20 @@ class HFRollout(BaseRollout):
             else torch.autocast(device_type=get_device_name(), dtype=torch.bfloat16, cache_enabled=False)
         )
         with autocast_ctx:
-            output = gen_module.generate(
-                input_ids=idx,
-                attention_mask=attention_mask,
-                position_ids=position_ids,
-                do_sample=do_sample,
+            seq = _eos_pruning_generate(
+                model=gen_module,
+                input_ids=gen_idx,
+                attention_mask=gen_attn,
+                position_ids=gen_pos,
                 max_new_tokens=response_length,
                 eos_token_id=eos_token_id,
                 pad_token_id=pad_token_id,
-                generation_config=generation_config,
-                output_scores=False,  # this is potentially very large
-                return_dict_in_generate=True,
-                use_cache=True,
+                do_sample=bool(do_sample),
+                temperature=float(kwargs.get("temperature", 1.0)),
+                top_k=int(kwargs.get("top_k", 0)),
+                top_p=float(kwargs.get("top_p", 1.0)),
             )
 
-        # TODO: filter out the seq with no answers like ds-chat
-        seq = output.sequences
         generated_batch_size = seq.size(0)  # bs * num_return_sequences
 
         # huggingface generate will stop generating when all the batch reaches [EOS].
