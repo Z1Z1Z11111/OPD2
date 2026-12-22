@@ -131,7 +131,7 @@ class HFRollout(BaseRollout):
         pad_token_id = prompts.meta_info["pad_token_id"]
 
         gen_module.eval()
-        with torch.autocast(device_type=get_device_name(), dtype=torch.bfloat16):
+        with torch.autocast(device_type=get_device_name(), dtype=torch.bfloat16, cache_enabled=False):
             output = gen_module.generate(
                 input_ids=idx,
                 attention_mask=attention_mask,
