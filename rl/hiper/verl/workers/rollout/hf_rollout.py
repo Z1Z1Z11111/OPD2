@@ -19,13 +19,14 @@ to perform generation.
 """
 
 import contextlib
+import copy
 
 import torch
 import torch.distributed
 from tensordict import TensorDict
 from torch import nn
 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
-from transformers import GenerationConfig
+from transformers import AutoModelForCausalLM, GenerationConfig
 
 from verl import DataProto
 from verl.utils.torch_functional import get_response_mask
@@ -36,28 +37,9 @@ from .base import BaseRollout
 __all__ = ["HFRollout"]
 
 
-@contextlib.contextmanager
-def _summon_full_params_for_generate(module: nn.Module):
-    if not isinstance(module, FSDP):
-        yield module
-        return
-    with FSDP.summon_full_params(module, writeback=False, recurse=True):
-        # All layers + root are unsharded. Temporarily bypass child FSDP.forward wrappers
-        # so autoregressive generate() does not trigger _post_forward resharding (which
-        # trips _check_unsharded on exit and hangs HCCL when ranks hit EOS at different steps).
-        saved = []
-        for sub in module.modules():
-            if isinstance(sub, FSDP):
-                saved.append((sub, sub.__dict__.get("forward")))
-                sub.forward = sub._fsdp_wrapped_module.forward
-        try:
-            yield module._fsdp_wrapped_module
-        finally:
-            for sub, orig in saved:
-                if orig is None:
-                    sub.__dict__.pop("forward", None)
-                else:
-                    sub.forward = orig
+def _clean_param_key(mod_name: str, local_name: str) -> str:
+    combined = f"{mod_name}.{local_name}" if mod_name else local_name
+    return ".".join(p for p in combined.split(".") if p and p != "_fsdp_wrapped_module")
 
 
 class HFRollout(BaseRollout):
@@ -65,16 +47,83 @@ class HFRollout(BaseRollout):
         super().__init__()
         self.config = config
         self.module = module
+        self._bf16_model: nn.Module = None
+        self._bf16_synced: bool = False
+
+    def _get_unwrapped_root(self) -> nn.Module:
+        return self.module._fsdp_wrapped_module if isinstance(self.module, FSDP) else self.module
+
+    def _ensure_bf16_model(self) -> nn.Module:
+        device = get_torch_device().current_device()
+        if self._bf16_model is None:
+            src_root = self._get_unwrapped_root()
+            cfg = copy.deepcopy(src_root.config)
+            cfg.use_cache = True
+            attn_impl = getattr(cfg, "_attn_implementation", None) or "sdpa"
+            if attn_impl == "flash_attention_2":
+                attn_impl = "sdpa"
+            self._bf16_model = AutoModelForCausalLM.from_config(
+                cfg,
+                torch_dtype=torch.bfloat16,
+                attn_implementation=attn_impl,
+            )
+            self._bf16_model.eval()
+        self._bf16_model.to(device=device, dtype=torch.bfloat16)
+        return self._bf16_model
+
+    def _sync_bf16_weights(self):
+        bf16_model = self._ensure_bf16_model()
+        dst_params = dict(bf16_model.named_parameters())
+        synced = set()
+        if isinstance(self.module, FSDP):
+            # Walk bottom-up so each child FSDP layer syncs its own params before root.
+            fsdp_units = [(name, mod) for name, mod in self.module.named_modules() if isinstance(mod, FSDP)]
+            fsdp_units.reverse()
+            with torch.no_grad():
+                for mod_name, mod in fsdp_units:
+                    with FSDP.summon_full_params(mod, writeback=False, recurse=False):
+                        inner = mod._fsdp_wrapped_module
+                        for local_name, p in inner.named_parameters():
+                            key = _clean_param_key(mod_name, local_name)
+                            if key in dst_params and key not in synced and p.shape == dst_params[key].shape:
+                                dst_params[key].data.copy_(p.data.to(torch.bfloat16))
+                                synced.add(key)
+        else:
+            with torch.no_grad():
+                for name, p in self.module.named_parameters():
+                    if name in dst_params and p.shape == dst_params[name].shape:
+                        dst_params[name].data.copy_(p.data.to(torch.bfloat16))
+                        synced.add(name)
+        missing = sorted(set(dst_params.keys()) - synced)
+        if missing:
+            raise RuntimeError(f"HFRollout BF16 weight sync missed {len(missing)} params, e.g. {missing[:5]}")
+        bf16_model.eval()
+        self._bf16_synced = True
+        get_torch_device().empty_cache()
+
+    def prepare_rollout(self):
+        if isinstance(self.module, FSDP):
+            self._sync_bf16_weights()
+
+    def release_rollout(self):
+        self._bf16_synced = False
+        if self._bf16_model is not None:
+            self._bf16_model.to("cpu")
+            get_torch_device().empty_cache()
 
     def generate_sequences(self, prompts: DataProto) -> DataProto:
         batch_size = prompts.batch.batch_size[0]
         mb = int(self.config.get("micro_batch_size", 0) or batch_size)
         mb = max(1, min(mb, batch_size))
         batch_prompts = [prompts[start : min(start + mb, batch_size)] for start in range(0, batch_size, mb)]
-        self.module.eval()
-        with _summon_full_params_for_generate(self.module) as gen_module:
-            output = [self._generate_minibatch(p, gen_module=gen_module) for p in batch_prompts]
-        self.module.train()
+        if isinstance(self.module, FSDP):
+            if not self._bf16_synced or self._bf16_model is None:
+                self._sync_bf16_weights()
+            gen_module = self._bf16_model
+        else:
+            self.module.eval()
+            gen_module = self.module
+        output = [self._generate_minibatch(p, gen_module=gen_module) for p in batch_prompts]
         output = DataProto.concat(output)
         return output
 
@@ -131,7 +180,12 @@ class HFRollout(BaseRollout):
         pad_token_id = prompts.meta_info["pad_token_id"]
 
         gen_module.eval()
-        with torch.autocast(device_type=get_device_name(), dtype=torch.bfloat16, cache_enabled=False):
+        autocast_ctx = (
+            contextlib.nullcontext()
+            if gen_module is self._bf16_model
+            else torch.autocast(device_type=get_device_name(), dtype=torch.bfloat16, cache_enabled=False)
+        )
+        with autocast_ctx:
             output = gen_module.generate(
                 input_ids=idx,
                 attention_mask=attention_mask,

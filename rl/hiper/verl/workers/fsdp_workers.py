@@ -571,11 +571,15 @@ class ActorRolloutRefWorker(Worker):
     def _enter_rollout(self):
         if self._is_rollout and not getattr(self, "_rollout_active", False):
             self.rollout_sharding_manager.__enter__()
+            if hasattr(self.rollout, "prepare_rollout"):
+                self.rollout.prepare_rollout()
             self._rollout_active = True
 
     def _exit_rollout(self):
         if self._is_rollout and getattr(self, "_rollout_active", False):
             self._rollout_active = False
+            if hasattr(self.rollout, "release_rollout"):
+                self.rollout.release_rollout()
             self.rollout_sharding_manager.__exit__(None, None, None)
 
     @register(dispatch_mode=Dispatch.DP_COMPUTE_PROTO)
