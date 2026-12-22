@@ -8,8 +8,10 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/common_npu_env.sh"
 cd "${REPO_ROOT}"
 
 BENCH="${1:-webshop}"
-NPU_ID="${NPU_ID:-0}"
-export ASCEND_RT_VISIBLE_DEVICES="${NPU_ID}"
+NPU_IDS="${NPU_IDS:-${NPU_ID:-0,3,4,5}}"
+export ASCEND_RT_VISIBLE_DEVICES="${NPU_IDS}"
+IFS=',' read -r -a _NPU_ARR <<< "${NPU_IDS}"
+export SMOKE_N_GPUS="${SMOKE_N_GPUS:-${#_NPU_ARR[@]}}"
 MODEL_PATH="${MODEL_PATH:?ERROR: Please pass MODEL_PATH=/path/to/hf_model}"
 OUT_DIR="outputs/smoke_npu_${BENCH}"
 
@@ -27,7 +29,7 @@ else
   exit 1
 fi
 
-echo "=== Running 1-step NPU smoke test (${BENCH}) on NPU ${NPU_ID} ==="
+echo "=== Running 1-step NPU smoke test (${BENCH}) on NPUs [${NPU_IDS}] (SMOKE_N_GPUS=${SMOKE_N_GPUS}) ==="
 echo "MODEL_PATH=${MODEL_PATH}"
 "${PYTHON}" -u -m rl.train \
   --config "${BASE_CFG}" \

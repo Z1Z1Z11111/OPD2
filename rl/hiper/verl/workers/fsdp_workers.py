@@ -312,7 +312,7 @@ class ActorRolloutRefWorker(Worker):
 
         auto_wrap_policy = get_fsdp_wrap_policy(module=actor_module, config=fsdp_config.get("wrap_policy", None), is_lora=self.config.model.get('lora_rank', 0) > 0)
 
-        if self._is_rollout and self.config.rollout.name == "hf":
+        if self._is_rollout and self.config.rollout.name == "hf" and getattr(actor_model_config, "model_type", "").startswith("gemma"):
             # TODO(zhangchi.usc1992, shengguangming) fix me. Current, auto_wrap_policy causes HFRollout to hang in Gemma
             auto_wrap_policy = None
 

@@ -98,8 +98,10 @@ def training_settings(base, recipe, smoke=False, experiment_name=None):
             rewritten = f"{exp_name}_s{run_seed}"
         settings["trainer.experiment_name"] = rewritten
     if smoke:
+        smoke_gpus = int(os.environ.get("SMOKE_N_GPUS", "1"))
+        smoke_bs = max(1, smoke_gpus)
         settings.update({
-            "trainer.n_gpus_per_node": 1,
+            "trainer.n_gpus_per_node": smoke_gpus,
             "actor_rollout_ref.rollout.tensor_model_parallel_size": 1,
             "actor_rollout_ref.rollout.name": "hf",
             "actor_rollout_ref.model.attn_implementation": "sdpa",
@@ -109,14 +111,14 @@ def training_settings(base, recipe, smoke=False, experiment_name=None):
             "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu": 1,
             "actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu": 1,
             "actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu": 1,
-            "data.train_batch_size": 1,
-            "data.val_batch_size": 1,
+            "data.train_batch_size": smoke_bs,
+            "data.val_batch_size": smoke_bs,
             "env.rollout.n": 4,
             "env.max_steps": 3,
             "data.max_response_length": 96,
-            "actor_rollout_ref.actor.ppo_mini_batch_size": 4,
+            "actor_rollout_ref.actor.ppo_mini_batch_size": max(4, smoke_bs),
             "data.dataloader_num_workers": 0,
-            "ray_init.num_cpus": 4,
+            "ray_init.num_cpus": max(4, smoke_gpus * 4),
             "trainer.total_training_steps": 1,
             "trainer.val_before_train": False,
             "trainer.test_freq": -1,

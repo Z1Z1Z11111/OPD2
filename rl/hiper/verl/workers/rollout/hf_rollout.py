@@ -51,7 +51,7 @@ class HFRollout(BaseRollout):
         param_ctx = contextlib.nullcontext()
         if isinstance(self.module, FSDP):
             # Summon full params once across all micro-batches to reduce HCCL/NCCL AllGather overhead
-            param_ctx = FSDP.summon_full_params(self.module, writeback=False, recurse=False)
+            param_ctx = FSDP.summon_full_params(self.module, writeback=False, recurse=True)
         with param_ctx:
             output = [self._generate_minibatch(p) for p in batch_prompts]
         output = DataProto.concat(output)
